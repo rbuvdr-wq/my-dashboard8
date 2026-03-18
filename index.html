@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vadodara Region Sahastraveer Live Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.2/papaparse.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <style>
+        body { font-family: 'Inter', sans-serif; transition: all 0.5s ease; min-height: 100vh; margin: 0; }
+        /* Light Theme: High contrast text for Red/Yellow */
+        .light { background: linear-gradient(135deg, #ff4d4d, #f9d423); color: #000000; }
+        .dark { background: linear-gradient(135deg, #0f172a, #020617); color: #f8fafc; }
+        
+        .glass { 
+            backdrop-filter: blur(20px) saturate(160%);
+            -webkit-backdrop-filter: blur(20px) saturate(160%);
+            background-color: rgba(255, 255, 255, 0.2);
+            border: 1px solid rgba(255, 255, 255, 0.3);
+        }
+        .dark .glass { background-color: rgba(15, 23, 42, 0.75); border: 1px solid rgba(255, 255, 255, 0.1); }
+
+        /* Sticky Table Logic */
+        .table-container { max-height: 600px; overflow: auto; border-radius: 12px; }
+        table { border-collapse: separate; border-spacing: 0; }
+        thead th { sticky: top; top: 0; z-index: 20; background: rgba(0,0,0,0.8); color: white; }
+        .light thead th { background: rgba(255,255,255,0.9); color: black; }
+        
+        /* Sticky First Column */
+        td:first-child, th:first-child { position: sticky; left: 0; z-index: 10; background: inherit; }
+        td:nth-child(2), th:nth-child(2) { position: sticky; left: 50px; z-index: 10; background: inherit; }
+
+        .num-cell:hover { color: #6366f1; cursor: pointer; font-weight: 800; transform: scale(1.05); }
+        .kpi-card { min-height: 100px; display: flex; flex-direction: column; justify-content: center; }
+    </style>
+</head>
+<body class="dark">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+
+        const CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTR0BS2v9BdTO7UEMqCKnyVaODomy0v9hzPFgOfHb7x6aiPBu4MAp2vWd0TkASlM6ukAb1ePScz3v6s/pub?gid=0&single=true&output=csv";
+
+        const App = () => {
+            const [rawData, setRawData] = useState([]);
+            const [lastUpdated, setLastUpdated] = useState(new Date());
+            const [countdown, setCountdown] = useState(60);
+            const [isDarkMode, setIsDarkMode] = useState(true);
+            const [isMobile, setIsMobile] = useState(false);
+            const [tableView, setTableView] = useState('Division'); 
+            const [expandedRows, setExpandedRows] = useState({});
+            const [filters, setFilters] = useState({ div: '', sub: '', so: '', bo: '' });
+
+            // FIX: Robust Normalization to catch "Oop-Sahastraveer" correctly
+            const clean = (val) => (val || "").toString().trim().toUpperCase();
+
+            const fetchData = () => {
+                Papa.parse(CSV_URL, {
+                    download: true, header: true, skipEmptyLines: true,
+                    complete: (results) => {
+                        const sanitized = results.data.map(row => {
+                            const newRow = {};
+                            Object.keys(row).forEach(key => {
+                                const cleanKey = key.trim();
+                                newRow[cleanKey] = row[key] ? row[key].toString().trim() : "";
+                            });
+                            return newRow;
+                        });
+                        setRawData(sanitized);
+                        setLastUpdated(new Date());
+                        setCountdown(60);
+                    }
+                });
+            };
+
+            useEffect(() => {
+                fetchData();
+                const timer = setInterval(() => setCountdown(c => c > 1 ? c - 1 : (fetchData(), 60)), 1000);
+                return () => clearInterval(timer);
+            }, []);
+
+            const exportExcel = (data, name) => {
+                const ws = XLSX.utils.json_to_sheet(data);
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, "Data");
+                XLSX.writeFile(wb, `${name.replace(/\s+/g, '_')}_Export.xlsx`);
+            };
+
+            // FIX: Calculation logic for Oop
+            const getStats = (items) => {
+                const dormant = items.filter(r => clean(r.Milestone) === 'DORMANT BO').length;
+                const oop = items.filter(r => clean(r.Milestone).includes('OOP')).length; // Catching variation in naming
+                const potential = items.filter(r => clean(r.Milestone).includes('POTENTIAL')).length;
+                const sahastra = items.filter(r => clean(r.Milestone) === 'SAHASTRAVEER').length;
+                
+                const total = dormant + oop + potential + sahastra;
+                const netOop = oop + potential + sahastra;
+                
+                return {
+                    dormant, oop, potential, sahastra, total, netOop,
+                    pNetOop: ((netOop/total)*100 || 0).toFixed(2),
+                    pSahastra: ((sahastra/total)*100 || 0).toFixed(2)
+                };
+            };
+
+            const tableRows = useMemo(() => {
+                const key = tableView === 'Division' ? 'Division_Name' : 'Subdivision_Name';
+                const grouped = {};
+                rawData.forEach(row => {
+                    const groupVal = row[key];
+                    if (!groupVal) return;
+                    if (!grouped[groupVal]) grouped[groupVal] = [];
+                    grouped[groupVal].push(row);
+                });
+
+                return Object.entries(grouped).map(([name, rows]) => ({
+                    name, rows, ...getStats(rows)
+                })).sort((a, b) => b.pSahastra - a.pSahastra || b.pNetOop - a.pNetOop);
+            }, [rawData, tableView]);
+
+            const kpiCols = [
+                'POSB', 'SBPRM', 'Seeding_linkage', 'GI_Premium', 'PLI_RPLI_Premium', 
+                'Mails_booking', 'Mails_booking_count', 'Connections', 'POSB_Pending', 
+                'SBPRM_Pending', 'Seeding_Linkage_Pending', 'GI_Premium_Pending', 
+                'PLI_RPLI_Pending', 'Mails_booking_Pending', 'Mails_booking_count_Pending', 'Connections_Pending'
+            ];
+
+            const filteredPartB = useMemo(() => {
+                return rawData.filter(d => 
+                    (!filters.div || clean(d.Division_Name) === clean(filters.div)) &&
+                    (!filters.sub || clean(d.Subdivision_Name) === clean(filters.sub)) &&
+                    (!filters.so || clean(d.SO_Name) === clean(filters.so)) &&
+                    (!filters.bo || clean(d.BO_Name) === clean(filters.bo))
+                );
+            }, [rawData, filters]);
+
+            return (
+                <div className={`min-h-screen pb-12 transition-all duration-700 ${isDarkMode ? 'dark' : 'light'} ${isMobile ? 'mobile-view' : ''}`}>
+                    
+                    <div className="p-4 sticky top-0 z-50">
+                        <header className="glass p-4 flex flex-col md:flex-row justify-between items-center rounded-2xl shadow-2xl">
+                            <div>
+                                <h1 className="text-xl font-black tracking-tighter uppercase italic">Vadodara Region Sahastraveer Live Dashboard</h1>
+                                <div className="text-[10px] font-bold opacity-70">AUTO-REFRESH: {countdown}s | {lastUpdated.toLocaleTimeString()}</div>
+                            </div>
+                            <div className="flex gap-2 mt-2 md:mt-0">
+                                <button onClick={() => setIsDarkMode(!isDarkMode)} className="px-4 py-2 bg-white/10 rounded-lg text-[10px] font-bold">THEME</button>
+                                <button onClick={() => setIsMobile(!isMobile)} className="px-4 py-2 bg-white/10 rounded-lg text-[10px] font-bold">VIEWPORT</button>
+                                <button onClick={() => exportExcel(rawData, "Master_Region_Data")} className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-[10px] font-bold">EXPORT ALL</button>
+                            </div>
+                        </header>
+                    </div>
+
+                    <main className="px-4 space-y-6">
+                        {/* Part A */}
+                        <section className="glass p-4 rounded-2xl">
+                            <div className="flex gap-2 mb-4">
+                                <button onClick={() => setTableView('Division')} className={`px-4 py-2 rounded-lg text-xs font-bold ${tableView === 'Division' ? 'bg-indigo-600 text-white' : 'bg-black/20'}`}>DIVISION VIEW</button>
+                                <button onClick={() => setTableView('Subdivision')} className={`px-4 py-2 rounded-lg text-xs font-bold ${tableView === 'Subdivision' ? 'bg-indigo-600 text-white' : 'bg-black/20'}`}>SUB-DIVISION VIEW</button>
+                            </div>
+
+                            <div className="table-container shadow-inner">
+                                <table className="w-full text-xs text-left">
+                                    <thead>
+                                        <tr>
+                                            <th className="p-3 text-center">Rank</th>
+                                            <th className="p-3">Entity Name</th>
+                                            <th className="p-3 text-center">Dormant</th>
+                                            <th className="p-3 text-center">Oop-Sahastraveer</th>
+                                            <th className="p-3 text-center">Potential</th>
+                                            <th className="p-3 text-center">Sahastraveer</th>
+                                            <th className="p-3 text-center font-bold">Total BOs</th>
+                                            <th className="p-3 text-center">Net Oop</th>
+                                            <th className="p-3 text-center font-bold">% Sahastra</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {tableRows.map((row, idx) => (
+                                            <React.Fragment key={row.name}>
+                                                <tr className={`border-b border-white/5 ${isDarkMode ? 'hover:bg-white/5' : 'hover:bg-black/5'}`}>
+                                                    <td className="p-3 text-center font-bold opacity-50">{idx + 1}</td>
+                                                    <td className="p-3 font-bold text-indigo-500 cursor-pointer whitespace-nowrap" onClick={() => setExpandedRows({...expandedRows, [row.name]: !expandedRows[row.name]})}>
+                                                        {expandedRows[row.name] ? '▼ ' : '▶ '} {row.name}
+                                                    </td>
+                                                    <td className="p-3 text-center num-cell" onClick={() => exportExcel(row.rows, row.name + "_Dormant")}>{row.dormant}</td>
+                                                    <td className="p-3 text-center num-cell" onClick={() => exportExcel(row.rows, row.name + "_Oop")}>{row.oop}</td>
+                                                    <td className="p-3 text-center num-cell" onClick={() => exportExcel(row.rows, row.name + "_Potential")}>{row.potential}</td>
+                                                    <td className="p-3 text-center num-cell" onClick={() => exportExcel(row.rows, row.name + "_Sahastraveer")}>{row.sahastra}</td>
+                                                    <td className="p-3 text-center font-bold num-cell" onClick={() => exportExcel(row.rows, row.name + "_Total")}>{row.total}</td>
+                                                    <td className="p-3 text-center num-cell font-bold" onClick={() => exportExcel(row.rows, row.name + "_NetOop")}>{row.netOop}</td>
+                                                    <td className="p-3 text-center font-black text-green-500 num-cell" onClick={() => exportExcel(row.rows, row.name + "_Percent")}>{row.pSahastra}%</td>
+                                                </tr>
+                                                {expandedRows[row.name] && (
+                                                    <tr>
+                                                        <td colSpan="9" className="p-4 bg-black/10">
+                                                            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                                                                {/* Logic: If in Division view, clicking expands to Subdivisions */}
+                                                                {[...new Set(row.rows.map(r => tableView === 'Division' ? r.Subdivision_Name : r.SO_Name))].map(sub => (
+                                                                    <div key={sub} onClick={() => exportExcel(row.rows.filter(x => (tableView === 'Division' ? x.Subdivision_Name : x.SO_Name) === sub), sub)} 
+                                                                         className="p-2 glass rounded border border-white/10 text-[10px] flex justify-between cursor-pointer hover:bg-indigo-500/20">
+                                                                        <span className="truncate">{sub}</span>
+                                                                        <span className="font-bold">→</span>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                )}
+                                            </React.Fragment>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </section>
+
+                        {/* Part B */}
+                        <section className="glass p-6 rounded-2xl">
+                            <h2 className="text-lg font-black mb-4 uppercase">Exploration & KPI Cards</h2>
+                            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
+                                <select className="bg-black/20 p-3 rounded-lg text-sm outline-none" value={filters.div} onChange={(e) => setFilters({div: e.target.value, sub:'', so:'', bo:''})}>
+                                    <option value="">All Divisions</option>
+                                    {[...new Set(rawData.map(d => d.Division_Name))].filter(Boolean).sort().map(d => <option key={d}>{d}</option>)}
+                                </select>
+                                <select className="bg-black/20 p-3 rounded-lg text-sm disabled:opacity-30" disabled={!filters.div} value={filters.sub} onChange={(e) => setFilters({...filters, sub: e.target.value, so:'', bo:''})}>
+                                    <option value="">All Subdivisions</option>
+                                    {[...new Set(rawData.filter(d => clean(d.Division_Name) === clean(filters.div)).map(d => d.Subdivision_Name))].filter(Boolean).sort().map(d => <option key={d}>{d}</option>)}
+                                </select>
+                                <select className="bg-black/20 p-3 rounded-lg text-sm disabled:opacity-30" disabled={!filters.sub} value={filters.so} onChange={(e) => setFilters({...filters, so: e.target.value, bo:''})}>
+                                    <option value="">All SOs</option>
+                                    {[...new Set(rawData.filter(d => clean(d.Subdivision_Name) === clean(filters.sub)).map(d => d.SO_Name))].filter(Boolean).sort().map(d => <option key={d}>{d}</option>)}
+                                </select>
+                                <select className="bg-black/20 p-3 rounded-lg text-sm disabled:opacity-30" disabled={!filters.so} value={filters.bo} onChange={(e) => setFilters({...filters, bo: e.target.value})}>
+                                    <option value="">All BOs</option>
+                                    {[...new Set(rawData.filter(d => clean(d.SO_Name) === clean(filters.so)).map(d => d.BO_Name))].filter(Boolean).sort().map(d => <option key={d}>{d}</option>)}
+                                </select>
+                            </div>
+
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                                {kpiCols.map(col => {
+                                    const sum = filteredPartB.reduce((acc, curr) => acc + (parseFloat(curr[col]) || 0), 0);
+                                    return (
+                                        <div key={col} className="p-4 glass rounded-xl border-l-4 border-indigo-500 kpi-card">
+                                            <div className="text-[9px] uppercase font-black opacity-60 leading-tight mb-1">{col.replace(/_/g, ' ')}</div>
+                                            <div className="text-lg md:text-xl font-mono font-bold truncate">
+                                                {sum % 1 === 0 ? sum.toLocaleString() : sum.toFixed(2)}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </section>
+                    </main>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
